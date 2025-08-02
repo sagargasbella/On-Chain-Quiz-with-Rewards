@@ -6,11 +6,14 @@
 (define-constant err-quiz-not-active (err u104))
 (define-constant err-insufficient-funds (err u105))
 (define-constant err-quiz-expired (err u106))
+(define-constant err-insufficient-stake (err u107))
+(define-constant err-stake-required (err u108))
 
 (define-fungible-token quiz-token)
 
 (define-data-var next-quiz-id uint u1)
 (define-data-var reward-pool uint u0)
+(define-data-var community-stake-pool uint u0)
 
 (define-map quizzes
   { quiz-id: uint }
@@ -26,7 +29,8 @@
     creator: principal,
     expiry-block: uint,
     bonus-window: uint,
-    early-bonus-multiplier: uint
+    early-bonus-multiplier: uint,
+    stake-required: uint
   }
 )
 
@@ -35,7 +39,8 @@
   {
     answer: uint,
     is-correct: bool,
-    stacks-block-height: uint
+    stacks-block-height: uint,
+    stake-amount: uint
   }
 )
 
@@ -69,6 +74,10 @@
 
 (define-read-only (get-reward-pool)
   (var-get reward-pool)
+)
+
+(define-read-only (get-community-stake-pool)
+  (var-get community-stake-pool)
 )
 
 (define-read-only (get-token-balance (user principal))
@@ -127,7 +136,7 @@
   (correct-answer uint)
   (reward-amount uint)
 )
-  (create-timed-quiz question option-a option-b option-c option-d correct-answer reward-amount u0 u0 u0)
+  (create-staked-quiz question option-a option-b option-c option-d correct-answer reward-amount u0 u0 u0 u0)
 )
 
 (define-public (create-timed-quiz
@@ -141,6 +150,22 @@
   (duration-blocks uint)
   (bonus-window uint)
   (early-bonus-multiplier uint)
+)
+  (create-staked-quiz question option-a option-b option-c option-d correct-answer reward-amount duration-blocks bonus-window early-bonus-multiplier u0)
+)
+
+(define-public (create-staked-quiz
+  (question (string-ascii 200))
+  (option-a (string-ascii 100))
+  (option-b (string-ascii 100))
+  (option-c (string-ascii 100))
+  (option-d (string-ascii 100))
+  (correct-answer uint)
+  (reward-amount uint)
+  (duration-blocks uint)
+  (bonus-window uint)
+  (early-bonus-multiplier uint)
+  (stake-required uint)
 )
   (let
     (
@@ -164,7 +189,8 @@
         creator: tx-sender,
         expiry-block: (if (> duration-blocks u0) (+ stacks-block-height duration-blocks) u999999999),
         bonus-window: bonus-window,
-        early-bonus-multiplier: early-bonus-multiplier
+        early-bonus-multiplier: early-bonus-multiplier,
+        stake-required: stake-required
       }
     )
     
@@ -182,18 +208,26 @@
       (is-correct (is-eq answer correct-answer))
       (reward-amount (get reward-amount quiz))
       (current-score (get-user-score tx-sender))
+      (stake-required (get stake-required quiz))
     )
     (asserts! (get is-active quiz) err-quiz-not-active)
     (asserts! (is-none existing-answer) err-already-answered)
     (asserts! (and (>= answer u1) (<= answer u4)) err-invalid-answer)
     (asserts! (not (is-quiz-expired quiz-id)) err-quiz-expired)
+    (asserts! (or (is-eq stake-required u0) (>= (ft-get-balance quiz-token tx-sender) stake-required)) err-insufficient-stake)
+    
+    (if (> stake-required u0)
+      (try! (ft-transfer? quiz-token stake-required tx-sender (as-contract tx-sender)))
+      true
+    )
     
     (map-set user-answers
       { user: tx-sender, quiz-id: quiz-id }
       {
         answer: answer,
         is-correct: is-correct,
-        stacks-block-height: stacks-block-height
+        stacks-block-height: stacks-block-height,
+        stake-amount: stake-required
       }
     )
     
@@ -212,10 +246,20 @@
           (time-bonus (calculate-time-bonus quiz-id))
           (final-reward (/ (* reward-amount time-bonus) u100))
         )
+        (if (> stake-required u0)
+          (try! (as-contract (ft-transfer? quiz-token stake-required tx-sender tx-sender)))
+          true
+        )
         (try! (ft-mint? quiz-token final-reward tx-sender))
-        (ok { correct: true, earned: final-reward, time-bonus: time-bonus })
+        (ok { correct: true, earned: final-reward, time-bonus: time-bonus, stake-returned: stake-required })
       )
-      (ok { correct: false, earned: u0, time-bonus: u100 })
+      (begin
+        (if (> stake-required u0)
+          (var-set community-stake-pool (+ (var-get community-stake-pool) stake-required))
+          true
+        )
+        (ok { correct: false, earned: u0, time-bonus: u100, stake-returned: u0 })
+      )
     )
   )
 )
@@ -263,7 +307,8 @@
       reward-amount: (get reward-amount quiz),
       expiry-block: (get expiry-block quiz),
       is-expired: (is-quiz-expired quiz-id),
-      current-time-bonus: (calculate-time-bonus quiz-id)
+      current-time-bonus: (calculate-time-bonus quiz-id),
+      stake-required: (get stake-required quiz)
     })
   )
 )
@@ -293,11 +338,22 @@
   reward-amount: uint,
   duration-blocks: uint,
   bonus-window: uint,
-  early-bonus-multiplier: uint
+  early-bonus-multiplier: uint,
+  stake-required: uint
 })))
   (begin
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
     (ok (map create-single-timed-quiz quiz-data))
+  )
+)
+
+(define-public (distribute-community-rewards (amount uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (<= amount (var-get community-stake-pool)) err-insufficient-funds)
+    (var-set community-stake-pool (- (var-get community-stake-pool) amount))
+    (try! (as-contract (ft-mint? quiz-token amount tx-sender)))
+    (ok amount)
   )
 )
 
@@ -328,7 +384,8 @@
         creator: tx-sender,
         expiry-block: u999999999,
         bonus-window: u0,
-        early-bonus-multiplier: u0
+        early-bonus-multiplier: u0,
+        stake-required: u0
       }
     )
     (var-set next-quiz-id (+ quiz-id u1))
@@ -346,7 +403,8 @@
   reward-amount: uint,
   duration-blocks: uint,
   bonus-window: uint,
-  early-bonus-multiplier: uint
+  early-bonus-multiplier: uint,
+  stake-required: uint
 }))
   (let
     (
@@ -366,7 +424,8 @@
         creator: tx-sender,
         expiry-block: (if (> (get duration-blocks quiz) u0) (+ stacks-block-height (get duration-blocks quiz)) u999999999),
         bonus-window: (get bonus-window quiz),
-        early-bonus-multiplier: (get early-bonus-multiplier quiz)
+        early-bonus-multiplier: (get early-bonus-multiplier quiz),
+        stake-required: (get stake-required quiz)
       }
     )
     (var-set next-quiz-id (+ quiz-id u1))
