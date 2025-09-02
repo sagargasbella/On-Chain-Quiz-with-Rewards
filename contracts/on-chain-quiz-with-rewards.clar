@@ -14,6 +14,7 @@
 (define-data-var next-quiz-id uint u1)
 (define-data-var reward-pool uint u0)
 (define-data-var community-stake-pool uint u0)
+(define-data-var streak-milestone-pool uint u0)
 
 (define-map quizzes
   { quiz-id: uint }
@@ -53,6 +54,15 @@
   }
 )
 
+(define-map user-streaks
+  { user: principal }
+  {
+    current-streak: uint,
+    best-streak: uint,
+    last-quiz-id: uint
+  }
+)
+
 (define-read-only (get-quiz (quiz-id uint))
   (map-get? quizzes { quiz-id: quiz-id })
 )
@@ -78,6 +88,17 @@
 
 (define-read-only (get-community-stake-pool)
   (var-get community-stake-pool)
+)
+
+(define-read-only (get-streak-milestone-pool)
+  (var-get streak-milestone-pool)
+)
+
+(define-read-only (get-user-streak (user principal))
+  (default-to
+    { current-streak: u0, best-streak: u0, last-quiz-id: u0 }
+    (map-get? user-streaks { user: user })
+  )
 )
 
 (define-read-only (get-token-balance (user principal))
@@ -124,6 +145,41 @@
         )
       )
     u100
+  )
+)
+
+(define-read-only (calculate-streak-bonus (streak uint))
+  (if (>= streak u20)
+    u300
+    (if (>= streak u15)
+      u250
+      (if (>= streak u10)
+        u200
+        (if (>= streak u5)
+          u150
+          (if (>= streak u3)
+            u125
+            u100
+          )
+        )
+      )
+    )
+  )
+)
+
+(define-read-only (get-milestone-reward (streak uint))
+  (if (is-eq streak u50)
+    u10000
+    (if (is-eq streak u25)
+      u5000
+      (if (is-eq streak u10)
+        u2000
+        (if (is-eq streak u5)
+          u1000
+          u0
+        )
+      )
+    )
   )
 )
 
@@ -209,6 +265,8 @@
       (reward-amount (get reward-amount quiz))
       (current-score (get-user-score tx-sender))
       (stake-required (get stake-required quiz))
+      (user-streak (get-user-streak tx-sender))
+      (current-streak-count (get current-streak user-streak))
     )
     (asserts! (get is-active quiz) err-quiz-not-active)
     (asserts! (is-none existing-answer) err-already-answered)
@@ -236,7 +294,7 @@
       {
         total-correct: (if is-correct (+ (get total-correct current-score) u1) (get total-correct current-score)),
         total-answered: (+ (get total-answered current-score) u1),
-        total-earned: (if is-correct (+ (get total-earned current-score) (/ (* reward-amount (calculate-time-bonus quiz-id)) u100)) (get total-earned current-score))
+        total-earned: (if is-correct (+ (get total-earned current-score) (/ (* reward-amount (/ (* (calculate-time-bonus quiz-id) (calculate-streak-bonus (+ current-streak-count u1))) u100)) u100)) (get total-earned current-score))
       }
     )
     
@@ -244,21 +302,64 @@
       (let
         (
           (time-bonus (calculate-time-bonus quiz-id))
-          (final-reward (/ (* reward-amount time-bonus) u100))
+          (new-streak (+ current-streak-count u1))
+          (streak-bonus (calculate-streak-bonus new-streak))
+          (combined-bonus (/ (* time-bonus streak-bonus) u100))
+          (final-reward (/ (* reward-amount combined-bonus) u100))
+          (milestone-reward (get-milestone-reward new-streak))
         )
         (if (> stake-required u0)
           (try! (as-contract (ft-transfer? quiz-token stake-required tx-sender tx-sender)))
           true
         )
+        (map-set user-streaks
+          { user: tx-sender }
+          {
+            current-streak: new-streak,
+            best-streak: (if (> new-streak (get best-streak user-streak)) new-streak (get best-streak user-streak)),
+            last-quiz-id: quiz-id
+          }
+        )
         (try! (ft-mint? quiz-token final-reward tx-sender))
-        (ok { correct: true, earned: final-reward, time-bonus: time-bonus, stake-returned: stake-required })
+        (if (> milestone-reward u0)
+          (begin
+            (try! (ft-mint? quiz-token milestone-reward tx-sender))
+            (var-set streak-milestone-pool (+ (var-get streak-milestone-pool) milestone-reward))
+          )
+          true
+        )
+        (ok { 
+          correct: true, 
+          earned: final-reward, 
+          time-bonus: time-bonus, 
+          streak-bonus: streak-bonus,
+          streak-count: new-streak,
+          milestone-reward: milestone-reward,
+          stake-returned: stake-required 
+        })
       )
       (begin
+        (map-set user-streaks
+          { user: tx-sender }
+          {
+            current-streak: u0,
+            best-streak: (get best-streak user-streak),
+            last-quiz-id: quiz-id
+          }
+        )
         (if (> stake-required u0)
           (var-set community-stake-pool (+ (var-get community-stake-pool) stake-required))
           true
         )
-        (ok { correct: false, earned: u0, time-bonus: u100, stake-returned: u0 })
+        (ok { 
+          correct: false, 
+          earned: u0, 
+          time-bonus: u100, 
+          streak-bonus: u100,
+          streak-count: u0,
+          milestone-reward: u0,
+          stake-returned: u0 
+        })
       )
     )
   )
@@ -354,6 +455,14 @@
     (var-set community-stake-pool (- (var-get community-stake-pool) amount))
     (try! (as-contract (ft-mint? quiz-token amount tx-sender)))
     (ok amount)
+  )
+)
+
+(define-public (fund-streak-milestones (amount uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (var-set streak-milestone-pool (+ (var-get streak-milestone-pool) amount))
+    (ok true)
   )
 )
 
