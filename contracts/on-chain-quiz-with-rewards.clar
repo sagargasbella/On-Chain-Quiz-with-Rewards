@@ -8,6 +8,8 @@
 (define-constant err-quiz-expired (err u106))
 (define-constant err-insufficient-stake (err u107))
 (define-constant err-stake-required (err u108))
+(define-constant err-invalid-amount (err u109))
+(define-constant err-no-sponsorship (err u110))
 
 (define-fungible-token quiz-token)
 
@@ -63,6 +65,22 @@
   }
 )
 
+(define-map quiz-sponsors
+  { quiz-id: uint, sponsor: principal }
+  {
+    amount-contributed: uint,
+    timestamp: uint
+  }
+)
+
+(define-map sponsor-stats
+  { sponsor: principal }
+  {
+    total-sponsored: uint,
+    quizzes-sponsored: uint
+  }
+)
+
 (define-read-only (get-quiz (quiz-id uint))
   (map-get? quizzes { quiz-id: quiz-id })
 )
@@ -98,6 +116,17 @@
   (default-to
     { current-streak: u0, best-streak: u0, last-quiz-id: u0 }
     (map-get? user-streaks { user: user })
+  )
+)
+
+(define-read-only (get-quiz-sponsorship (quiz-id uint) (sponsor principal))
+  (map-get? quiz-sponsors { quiz-id: quiz-id, sponsor: sponsor })
+)
+
+(define-read-only (get-sponsor-stats (sponsor principal))
+  (default-to
+    { total-sponsored: u0, quizzes-sponsored: u0 }
+    (map-get? sponsor-stats { sponsor: sponsor })
   )
 )
 
@@ -463,6 +492,79 @@
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
     (var-set streak-milestone-pool (+ (var-get streak-milestone-pool) amount))
     (ok true)
+  )
+)
+
+(define-public (sponsor-quiz (quiz-id uint) (amount uint))
+  (let
+    (
+      (quiz (unwrap! (get-quiz quiz-id) err-not-found))
+      (current-sponsorship (get-quiz-sponsorship quiz-id tx-sender))
+      (sponsor-data (get-sponsor-stats tx-sender))
+    )
+    (asserts! (get is-active quiz) err-quiz-not-active)
+    (asserts! (> amount u0) err-invalid-amount)
+    (asserts! (>= (ft-get-balance quiz-token tx-sender) amount) err-insufficient-funds)
+    
+    (try! (ft-transfer? quiz-token amount tx-sender (as-contract tx-sender)))
+    
+    (match current-sponsorship
+      existing-sponsorship
+        (map-set quiz-sponsors
+          { quiz-id: quiz-id, sponsor: tx-sender }
+          {
+            amount-contributed: (+ (get amount-contributed existing-sponsorship) amount),
+            timestamp: stacks-block-height
+          }
+        )
+      (begin
+        (map-set quiz-sponsors
+          { quiz-id: quiz-id, sponsor: tx-sender }
+          {
+            amount-contributed: amount,
+            timestamp: stacks-block-height
+          }
+        )
+        (map-set sponsor-stats
+          { sponsor: tx-sender }
+          {
+            total-sponsored: (+ (get total-sponsored sponsor-data) amount),
+            quizzes-sponsored: (+ (get quizzes-sponsored sponsor-data) u1)
+          }
+        )
+        true
+      )
+    )
+    
+    (map-set quizzes
+      { quiz-id: quiz-id }
+      (merge quiz { reward-amount: (+ (get reward-amount quiz) amount) })
+    )
+    
+    (ok amount)
+  )
+)
+
+(define-public (withdraw-sponsorship (quiz-id uint))
+  (let
+    (
+      (quiz (unwrap! (get-quiz quiz-id) err-not-found))
+      (sponsorship (unwrap! (get-quiz-sponsorship quiz-id tx-sender) err-no-sponsorship))
+      (sponsored-amount (get amount-contributed sponsorship))
+    )
+    (asserts! (not (get is-active quiz)) err-quiz-not-active)
+    (asserts! (> sponsored-amount u0) err-invalid-amount)
+    
+    (try! (as-contract (ft-transfer? quiz-token sponsored-amount tx-sender tx-sender)))
+    
+    (map-delete quiz-sponsors { quiz-id: quiz-id, sponsor: tx-sender })
+    
+    (map-set quizzes
+      { quiz-id: quiz-id }
+      (merge quiz { reward-amount: (- (get reward-amount quiz) sponsored-amount) })
+    )
+    
+    (ok sponsored-amount)
   )
 )
 
