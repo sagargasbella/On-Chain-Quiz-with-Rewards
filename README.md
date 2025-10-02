@@ -4,13 +4,13 @@ A decentralized quiz platform built on Stacks blockchain where users can answer 
 
 ## 🌟 Features
 
-- 📝 Create multiple-choice quizzes with 4 options
+ 📝 Create multiple-choice quizzes with 4 options
 - 🏆 Earn tokens for correct answers
 - 📊 Track user scores and accuracy
 - 🎮 Prevent duplicate answers per quiz
 - 👑 Admin controls for quiz management
 - 💰 Token transfer functionality
-- 📈 Leaderboard and statistics
+- 📈 Leaderboard and statistics-
 
 ## 🚀 Getting Started
 
