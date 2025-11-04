@@ -655,3 +655,46 @@
 (define-private (get-user-answer-for-quiz (data { user: principal, quiz-id: uint }))
   (get-user-answer (get user data) (get quiz-id data))
 )
+
+(define-constant err-not-eligible (err u111))
+(define-constant err-already-claimed (err u112))
+(define-constant badge-correct-threshold u10)
+
+(define-non-fungible-token badge-token uint)
+(define-data-var next-badge-id uint u1)
+
+(define-map badge-claims
+  { user: principal }
+  { badge-id: uint }
+)
+
+(define-read-only (get-badge-claim (user principal))
+  (map-get? badge-claims { user: user })
+)
+
+(define-read-only (is-eligible-for-badge (user principal))
+  (let
+    (
+      (score (get-user-score user))
+      (correct (get total-correct score))
+    )
+    (>= correct badge-correct-threshold)
+  )
+)
+
+(define-public (claim-badge)
+  (let
+    (
+      (score (get-user-score tx-sender))
+      (correct (get total-correct score))
+      (claimed (get-badge-claim tx-sender))
+      (badge-id (var-get next-badge-id))
+    )
+    (asserts! (>= correct badge-correct-threshold) err-not-eligible)
+    (asserts! (is-none claimed) err-already-claimed)
+    (try! (nft-mint? badge-token badge-id tx-sender))
+    (map-set badge-claims { user: tx-sender } { badge-id: badge-id })
+    (var-set next-badge-id (+ badge-id u1))
+    (ok badge-id)
+  )
+)
